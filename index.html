@@ -18,6 +18,12 @@
 
 #bpmValue{width:65px;border:1px solid var(--line);border-radius:7px;background:#fff;color:var(--text);font-size:16px;font-weight:650;text-align:center;padding:5px 2px;font-variant-numeric:tabular-nums}
 .beat-cell.is-active .beat-count{color:#fff}.chord-card.current .chord-svg{color:#2b765a}.brand-mark{color:white}.beat-cell.is-active{box-shadow:0 5px 18px #2b765a25}.play-btn.playing{background:#a56b24}.app-shell{box-shadow:0 20px 70px #354b3410}
+    .marathon-repeat-settings{margin:-8px 0 20px;padding:12px 14px;background:#f1f5ef;border:1px solid var(--line);border-radius:12px}
+    .marathon-repeat-heading{font-size:13px;font-weight:700;color:var(--cyan);margin-bottom:8px}
+    .marathon-repeat-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:7px}
+    .marathon-repeat-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;background:var(--panel);border:1px solid var(--line);border-radius:9px;font-size:13px;min-width:0}
+    .marathon-repeat-name{min-width:0;overflow-wrap:anywhere}
+    .marathon-repeat-row select{flex:none;min-width:64px;padding:6px 8px;border:1px solid var(--line);border-radius:7px;background:var(--panel);color:var(--text);font-variant-numeric:tabular-nums}
   </style>
 </head>
 <body>
@@ -44,7 +50,11 @@
           </div>
         </div>
         <div class="marathon-tools" id="marathonTools" hidden><strong id="selectedCount">0 боёв</strong><div class="marathon-actions"><button class="marathon-action" id="selectAllFights" type="button">Весь раздел</button><button class="marathon-action" id="clearFights" type="button">Сбросить</button></div></div>
-      <div class="trainer">
+      <section class="marathon-repeat-settings" id="marathonRepeatSettings" aria-label="Повторы боёв" hidden>
+          <div class="marathon-repeat-heading">Сколько раз играть каждый бой</div>
+          <div class="marathon-repeat-grid" id="marathonRepeatList"></div>
+        </section>
+        <div class="trainer">
         <div class="trainer-top">
           <div class="trainer-title">
             <h2 id="patternTitle">Четвёрка с глушением</h2>
@@ -283,7 +293,8 @@
       } catch (_) { /* Повреждённый JSON не должен ломать тренажёр. */ }
 
       const fightPatterns = patterns.filter(pattern => !pattern.picking);
-      const MARATHON_REPEATS = 2;
+      const DEFAULT_MARATHON_REPEATS = 1;
+      const MAX_MARATHON_REPEATS = 16;
 
       const els = {
         patternList: document.querySelector("#patternList"),
@@ -304,6 +315,8 @@
         nextPatternTitle: document.querySelector("#nextPatternTitle"),
         nextPatternSequence: document.querySelector("#nextPatternSequence"),
         marathonTools: document.querySelector("#marathonTools"),
+        marathonRepeatSettings: document.querySelector("#marathonRepeatSettings"),
+        marathonRepeatList: document.querySelector("#marathonRepeatList"),
         selectedCount: document.querySelector("#selectedCount"),
         selectAllFights: document.querySelector("#selectAllFights"),
         clearFights: document.querySelector("#clearFights"),
@@ -323,6 +336,21 @@
         savedMarathonSelection = [];
       }
       const validFightIds = new Set(fightPatterns.map(pattern => pattern.id));
+      const marathonRepeats = new Map();
+      try {
+        const saved = JSON.parse(localStorage.getItem("struny-marathon-repeats") || "{}");
+        if (saved && typeof saved === "object" && !Array.isArray(saved)) {
+          for (const [id, value] of Object.entries(saved)) {
+            if (validFightIds.has(id) && Number.isInteger(value) && value >= 1 && value <= MAX_MARATHON_REPEATS) marathonRepeats.set(id, value);
+          }
+        }
+      } catch (_) {}
+      function getMarathonRepeats(pattern) {
+        return marathonRepeats.get(pattern?.id) ?? DEFAULT_MARATHON_REPEATS;
+      }
+      function persistMarathonRepeats() {
+        try { localStorage.setItem("struny-marathon-repeats", JSON.stringify(Object.fromEntries(marathonRepeats))); } catch (_) {}
+      }
       let marathonSelection = [...new Set(savedMarathonSelection.filter(id => validFightIds.has(id)))];
       let marathonPatterns = marathonSelection.map(id => fightPatterns.find(pattern => pattern.id === id));
 
@@ -454,7 +482,7 @@
         if (practiceMode === "marathon") {
           els.meterBadge.textContent = marathonPatterns.length < 2
             ? marathonPatterns.length === 0 ? "Выбери бои" : "Нужен ещё 1 бой"
-            : `Повтор ${marathonRepeat + 1}/${MARATHON_REPEATS} · бой ${marathonIndex + 1}/${marathonPatterns.length}`;
+            : `Повтор ${marathonRepeat + 1}/${getMarathonRepeats(currentPattern)} · бой ${marathonIndex + 1}/${marathonPatterns.length}`;
         } else {
           els.meterBadge.textContent = `${count} движени${count === 4 ? "я" : "й"}`;
         }
@@ -488,7 +516,20 @@
         }).join("");
       }
 
+      function renderMarathonRepeatSettings() {
+        els.marathonRepeatSettings.hidden = practiceMode !== "marathon" || marathonPatterns.length === 0;
+        els.marathonRepeatList.innerHTML = marathonPatterns.map((pattern, index) => {
+          const count = getMarathonRepeats(pattern);
+          const options = Array.from({length: MAX_MARATHON_REPEATS}, (_, i) => {
+            const value = i + 1;
+            return `<option value="${value}"${value === count ? " selected" : ""}>${value}×</option>`;
+          }).join("");
+          return `<label class="marathon-repeat-row"><span class="marathon-repeat-name">${index + 1}. ${escapeText(pattern.title)}</span><select data-repeat-id="${escapeText(pattern.id)}" aria-label="Повторы: ${escapeText(pattern.title)}">${options}</select></label>`;
+        }).join("");
+      }
+
       function renderPracticeControls() {
+        renderMarathonRepeatSettings();
         els.marathonTools.hidden = practiceMode !== "marathon";
         const selected = marathonPatterns.length;
         const selectedWord = selected === 1 ? "бой" : selected >= 2 && selected <= 4 ? "боя" : "боёв";
@@ -799,7 +840,7 @@
         }
         if(practiceMode === "marathon"){
           scheduledRepeat++;
-          if(scheduledRepeat >= MARATHON_REPEATS){
+          if(scheduledRepeat >= getMarathonRepeats(scheduledPattern)){
             scheduledRepeat=0;
             scheduledMarathonIndex=(scheduledMarathonIndex+1)%marathonPatterns.length;
             scheduledPattern=marathonPatterns[scheduledMarathonIndex];
@@ -885,7 +926,15 @@
 
       function togglePlayback() {
         if (isPlaying) stopPlayback();
-        else startPlayback();
+        else {
+          if (practiceMode === "marathon" && marathonPatterns.length >= 2) {
+            marathonIndex = 0;
+            marathonRepeat = 0;
+            currentPattern = marathonPatterns[0];
+            category = currentPattern.category;
+          }
+          startPlayback();
+        }
       }
 
       els.patternList.addEventListener("click", event => {
@@ -906,6 +955,21 @@
       els.practiceButtons.forEach(button => button.addEventListener("click", () => setPracticeMode(button.dataset.practice)));
       els.selectAllFights.addEventListener("click", () => setMarathonSelection([...marathonSelection,...fightPatterns.filter(p=>p.category===category).map(p=>p.id)]));
       els.clearFights.addEventListener("click", () => setMarathonSelection([]));
+      els.marathonRepeatList.addEventListener("change", event => {
+        const select = event.target.closest("select[data-repeat-id]");
+        if (!select || practiceMode !== "marathon") return;
+        const id = select.dataset.repeatId;
+        const count = Number(select.value);
+        if (!marathonSelection.includes(id) || !Number.isInteger(count) || count < 1 || count > MAX_MARATHON_REPEATS) return;
+        const resume = isPlaying;
+        stopPlayback();
+        marathonRepeats.set(id, count);
+        persistMarathonRepeats();
+        marathonRepeat = 0;
+        renderBeatGrid();
+        renderNextPattern();
+        if (resume) startPlayback();
+      });
 
       els.accentToggle.addEventListener("change", event => {
         accentFirst = event.target.checked;
@@ -993,6 +1057,8 @@
           patterns.splice(patterns.indexOf(pattern),1);
           fightPatterns.splice(fightPatterns.indexOf(pattern),1);
           validFightIds.delete(id);
+          marathonRepeats.delete(id);
+          persistMarathonRepeats();
           marathonSelection = marathonSelection.filter(selectedId => selectedId !== id);
           marathonPatterns = marathonSelection.map(selectedId => fightPatterns.find(p => p.id === selectedId)).filter(Boolean);
           marathonIndex = 0;
