@@ -24,6 +24,11 @@
     .marathon-repeat-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;background:var(--panel);border:1px solid var(--line);border-radius:9px;font-size:13px;min-width:0}
     .marathon-repeat-name{min-width:0;overflow-wrap:anywhere}
     .marathon-repeat-row select{flex:none;min-width:64px;padding:6px 8px;border:1px solid var(--line);border-radius:7px;background:var(--panel);color:var(--text);font-variant-numeric:tabular-nums}
+  
+    .share-exercise{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;margin-top:24px;padding:15px 16px;border:1px solid var(--line);border-radius:13px;background:#f3f7f1}
+    .share-exercise strong{display:block;font-size:15px;margin-bottom:3px}.share-exercise span{display:block;color:var(--muted);font-size:12px;line-height:1.45}
+    .share-exercise button{font-weight:650;min-height:44px}
+    @media(max-width:760px){.share-exercise button{width:100%}}
   </style>
 </head>
 <body>
@@ -121,6 +126,7 @@
           <div class="chord-flow" id="chordFlow"></div>
           <div class="chord-options"><label><input id="chordsEnabled" type="checkbox" checked>Играть с аккордами</label><label>Смена через <select id="chordRepeats" aria-label="Число рисунков на аккорд"><option value="1">1 рисунок</option><option value="2">2 рисунка</option><option value="4">4 рисунка</option></select></label><span id="nextChordLabel"></span></div>
         </section>
+        <section class="share-exercise"><div><strong>Задание ученику</strong><span>Скопируй ссылку на выбранный бой, темп и аккорды.</span></div><button class="secondary-btn" id="shareExercise" type="button">Скопировать задание</button></section>
       </div>
       </div>
     </section>
@@ -396,6 +402,83 @@
       progression=progression.filter(c=>c && typeof c.name==="string" && Array.isArray(c.frets) && c.frets.length===6 && c.frets.every(n=>Number.isInteger(n)&&n>=-1&&n<=24)).slice(0,24);
       let chordsEnabled = readSetting("struny-chords-enabled",true)===true;
       let chordRepeats = [1,2,4].includes(readSetting("struny-chord-repeats",1))?readSetting("struny-chord-repeats",1):1;
+      function encodeAssignment(data){
+        const bytes=new TextEncoder().encode(JSON.stringify(data));
+        return btoa(String.fromCharCode(...bytes)).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
+      }
+      function decodeAssignment(encoded){
+        if(!/^[A-Za-z0-9_-]{1,14000}$/.test(encoded))throw Error("Некорректная ссылка");
+        const bytes=Uint8Array.from(atob(encoded.replace(/-/g,"+").replace(/_/g,"/")),c=>c.charCodeAt(0));
+        return JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes));
+      }
+      function packPattern(pattern){
+        if(pattern.category!=="custom")return {id:pattern.id};
+        return {custom:{title:pattern.title,tempo:pattern.tempo,events:pattern.events}};
+      }
+      function buildAssignment(){
+        if(practiceMode==="marathon"&&marathonPatterns.length<2)throw Error("Сначала выбери минимум два боя");
+        if(editorPreviewBackup)throw Error("Заверши редактирование боя");
+        const items=practiceMode==="marathon"?marathonPatterns:[currentPattern];
+        return {v:1,practice:practiceMode,bpm,mode,accent:accentFirst,enabled:chordsEnabled,chordRepeats,
+          items:items.map(pattern=>({...packPattern(pattern),repeat:practiceMode==="marathon"?getMarathonRepeats(pattern):1})),
+          chords:progression.map(({name,frets,fingers})=>({name,frets,...(fingers?{fingers}:{})}))};
+      }
+      function validateAssignment(data){
+        if(!data||data.v!==1||!["single","marathon"].includes(data.practice)||!Number.isInteger(data.bpm)||data.bpm<40||data.bpm>250||!["both","guitar","metro"].includes(data.mode)||typeof data.accent!=="boolean"||typeof data.enabled!=="boolean"||![1,2,4].includes(data.chordRepeats)||!Array.isArray(data.items)||!Array.isArray(data.chords)||data.chords.length>24||data.items.length>80||(data.practice==="single"?data.items.length!==1:data.items.length<2))throw Error("Неверные настройки задания");
+        const used=new Set(patterns.map(p=>p.id));
+        const items=data.items.map((entry,index)=>{
+          if(!entry||!Number.isInteger(entry.repeat)||entry.repeat<1||entry.repeat>MAX_MARATHON_REPEATS)throw Error("Неверное число повторов");
+          let pattern;
+          if(entry.custom){
+            let id;do{id="custom-shared-"+Math.random().toString(36).slice(2,12);}while(used.has(id));used.add(id);
+            pattern=normalizeCustomPattern(entry.custom,id);
+          }else{
+            pattern=patterns.find(p=>p.id===entry.id&&p.category!=="custom");
+            if(!pattern)throw Error("Бой из задания не найден");
+          }
+          if(data.practice==="marathon"&&pattern.picking)throw Error("Перебор нельзя включить в марафон");
+          return {pattern,repeat:entry.repeat};
+        });
+        if(new Set(items.map(item=>item.pattern.id)).size!==items.length)throw Error("Повторяющиеся бои");
+        const chords=data.chords.map(c=>{
+          if(!c||typeof c.name!=="string"||!c.name.trim()||c.name.length>12||!Array.isArray(c.frets)||c.frets.length!==6||!c.frets.every(n=>Number.isInteger(n)&&n>=-1&&n<=24)||c.frets.every(n=>n<0))throw Error("Некорректный аккорд");
+          const positive=c.frets.filter(n=>n>0);
+          if(positive.length&&Math.max(...positive)-Math.min(...positive)>4)throw Error("Слишком большой охват ладов");
+          if(c.fingers!==undefined&&(!Array.isArray(c.fingers)||c.fingers.length!==6||!c.fingers.every(n=>Number.isInteger(n)&&n>=0&&n<=4)))throw Error("Некорректные пальцы");
+          return {name:c.name.trim(),frets:[...c.frets],...(c.fingers?{fingers:[...c.fingers]}:{})};
+        });
+        return {...data,items,chords};
+      }
+      function applyAssignment(data){
+        const parsed=validateAssignment(data);
+        for(const {pattern} of parsed.items){
+          if(pattern.category==="custom"){patterns.push(pattern);fightPatterns.push(pattern);validFightIds.add(pattern.id);}
+        }
+        practiceMode=parsed.practice;
+        currentPattern=parsed.items[0].pattern;category=currentPattern.category;
+        bpm=parsed.bpm;mode=parsed.mode;accentFirst=parsed.accent;
+        progression=parsed.chords;chordsEnabled=parsed.enabled;chordRepeats=parsed.chordRepeats;
+        visibleChordIndex=0;marathonIndex=0;marathonRepeat=0;
+        if(practiceMode==="marathon"){
+          marathonPatterns=parsed.items.map(item=>item.pattern);
+          marathonSelection=marathonPatterns.map(p=>p.id);
+          parsed.items.forEach(({pattern,repeat})=>marathonRepeats.set(pattern.id,repeat));
+        }
+      }
+      async function shareAssignment(){
+        let url;
+        try{
+          const data=buildAssignment();validateAssignment(data);
+          const encoded=encodeAssignment(data);
+          if(encoded.length>14000)throw Error("Задание слишком большое для ссылки");
+          url=new URL(window.location.href);url.hash="exercise="+encoded;
+        }catch(error){showToast(error.message||"Не удалось создать ссылку");return;}
+        try{
+          if(!navigator.clipboard?.writeText)throw Error("Буфер недоступен");
+          await navigator.clipboard.writeText(url.href);
+          showToast("Ссылка на задание скопирована");
+        }catch(_){window.prompt("Скопируй ссылку на задание:",url.href);}
+      }
       function frequencies(chord){return chord.frets.map((f,i)=>f<0?null:440*2**((OPEN_MIDI[i]+f-69)/12))}
       function activeVoicing(){return frequencies(chordsEnabled&&progression.length?progression[scheduledChordIndex%progression.length]:CHORDS[11])}
       function escapeText(value){return String(value).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
@@ -1090,6 +1173,14 @@
         endPreview: endEditorPreview
       });
 
+      document.querySelector("#shareExercise").addEventListener("click",shareAssignment);
+      const sharedHash=window.location.hash;
+      if(sharedHash.startsWith("#exercise=")){
+        try{
+          applyAssignment(decodeAssignment(sharedHash.slice("#exercise=".length)));
+          showToast("Задание загружено — нажми «Слушать»");
+        }catch(_){showToast("Не удалось открыть задание: проверь ссылку");}
+      }
       renderAll();
     })();
   </script>
